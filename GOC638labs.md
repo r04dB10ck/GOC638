@@ -8,7 +8,8 @@
 
 | Nazev | Ucel | Ukazkova hodnota |
 |---|---|---|
-| `DATA` | DC, DNS, emulace iSCSI SAN a file share witness | doplni instruktor |
+| `DC` | DC, DNS, emulace iSCSI SAN a file share witness | doplni instruktor |
+| `DATA` | emulace iSCSI SAN a file share witness | doplni instruktor |
 | `SQLFCI1` | prvni uzel WSFC a SQL FCI | doplni instruktor |
 | `SQLFCI2` | druhy uzel WSFC a SQL FCI | doplni instruktor |
 | `WSFC-SQL-FCI` | cluster name object (CNO) | `10.0.0.40` |
@@ -16,7 +17,7 @@
 | `gMSASQL01$` | ucet sluzeb SQL Serveru | `GOPAS\gMSASQL01$` |
 | `SQLNodes` | skupina opravnenych pocitacu pro ziskani gMSA hesla | `SQLFCI1`, `SQLFCI2` |
 
-Pred zahajenim laboratore zkontrolujte a zapiste vsechny skutecne adresy, DNS sufix, domain NetBIOS name a verzi SQL Serveru. Hodnoty v prikladech nejsou rezervovane IP adresy pro vsechny ucetny laboratori - podle potreby je nahradte.
+Pred zahajenim laboratore zkontrolujte a zapiste vsechny skutecne adresy, DNS sufix, domain NetBIOS name a verzi SQL Serveru. Hodnoty v prikladech nejsou rezervovane IP adresy pro vsechny ucty labu - podle potreby je nahradte.
 
 ### Navrh uloziste
 
@@ -27,11 +28,11 @@ Pred zahajenim laboratore zkontrolujte a zapiste vsechny skutecne adresy, DNS su
 
 TempDB ulozte lokalne na oba uzly do shodneho adresare, napr. `C:\SQLTemp`. Vysledny FCI bude vlastnit sdilene disky `S:` a `T:` vzdy jen na jednom aktivnim uzlu. Witness disk zde nepouzivejte; pro dvouuzlovy lab je pripraven file share witness.
 
-> **Dulezite:** iSCSI target na domemovem radici je pouze zjednoduseni pro laborator. V produkci se DC, storage a cluster nepropojuji timto zpusobem.
+> **Dulezite:** iSCSI target na domemovem radici je pouze zjednoduseni pro lab. V produkci se DC, storage a cluster nepropojuji timto zpusobem.
 
 ## 🔐 1. Priprava Active Directory
 
-Pracujte na `DATA` v zvysenem PowerShellu a upravte `GOPAS` na skutecnou domenu.
+Pracujte na `DC` v zvysenem PowerShellu a upravte `GOPAS` na skutecnou domenu.
 
 1. Vytvorte globalni security group `SQLNodes` a pridejte oba uzly:
 ```powershell

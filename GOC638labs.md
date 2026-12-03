@@ -1,45 +1,45 @@
 # 🧱 LAB - Always On Failover Cluster Instance
 
-> **Cil:** sestavit dvouuzlovou SQL Server Failover Cluster Instance (FCI), overit WSFC, sdilene uloziste, quorum, pripojeni klienta a planovany failover.
+> **Cíl:** sestavit dvouuzlovou SQL Server Failover Cluster Instance (FCI), ověřit WSFC, sdílené úložiště, quorum, připojení klienta a plánovaný failover.
 
 > **Heslo pro lab:** `Pa$$w0rd`
 
 ## 🗺️ Topologie a konvence
 
-| Nazev | Ucel | Ukazkova hodnota |
+| Název | Účel | Ukázková hodnota |
 |---|---|---|
-| `DATA` | DC, DNS, emulace iSCSI SAN a file share witness | doplni instruktor |
-| `SQLFCI1` | prvni uzel WSFC a SQL FCI | doplni instruktor |
-| `SQLFCI2` | druhy uzel WSFC a SQL FCI | doplni instruktor |
+| `DATA` | DC, DNS, emulace iSCSI SAN a file share witness | doplní instruktor |
+| `SQLFCI1` | první uzel WSFC a SQL FCI | doplní instruktor |
+| `SQLFCI2` | druhý uzel WSFC a SQL FCI | doplní instruktor |
 | `WSFC-SQL-FCI` | cluster name object (CNO) | `10.0.0.40` |
-| `SQLFCI` | virtualni jmeno SQL instance (VCO) | `10.0.0.41` |
-| `gMSASQL01$` | ucet sluzeb SQL Serveru | `GOPAS\gMSASQL01$` |
-| `SQLNodes` | skupina opravnenych pocitacu pro ziskani gMSA hesla | `SQLFCI1`, `SQLFCI2` |
+| `SQLFCI` | virtuální jméno SQL instance (VCO) | `10.0.0.41` |
+| `gMSASQL01$` | účet služeb SQL Serveru | `GOPAS\gMSASQL01$` |
+| `SQLNodes` | skupina počítačů oprávněných získat heslo gMSA | `SQLFCI1`, `SQLFCI2` |
 
-Pred zahajenim laboratore zkontrolujte a zapiste vsechny skutecne adresy, DNS sufix, domain NetBIOS name a verzi SQL Serveru. Hodnoty v prikladech nejsou rezervovane IP adresy pro vsechny ucetny laboratori - podle potreby je nahradte.
+Před zahájením labu zkontrolujte a zapište všechny skutečné adresy, DNS příponu, název domény NetBIOS a verzi SQL Serveru. IP adresy v příkladech jsou pouze ukázkové a podle potřeby je nahraďte adresami vyhrazenými pro váš lab.
 
-### Navrh uloziste
+### Návrh úložiště
 
-| Disk | Velikost | Pismeno | Format | Pouziti |
+| Disk | Velikost | Písmeno | Formát | Použití |
 |---|---:|---:|---|---|
-| `SQLFCI-Data.vhdx` | 100 GB | `S:` | NTFS, 64 KB allocation unit | databazove soubory |
-| `SQLFCI-Log.vhdx` | 40 GB | `T:` | NTFS, 64 KB allocation unit | transakcni logy |
+| `SQLFCI-Data.vhdx` | 100 GB | `S:` | NTFS, alokační jednotka 64 KB | databázové soubory |
+| `SQLFCI-Log.vhdx` | 40 GB | `T:` | NTFS, alokační jednotka 64 KB | transakční logy |
 
-TempDB ulozte lokalne na oba uzly do shodneho adresare, napr. `C:\SQLTemp`. Vysledny FCI bude vlastnit sdilene disky `S:` a `T:` vzdy jen na jednom aktivnim uzlu. Witness disk zde nepouzivejte; pro dvouuzlovy lab je pripraven file share witness.
+TempDB uložte lokálně na oba uzly do stejného adresáře, např. `C:\SQLTemp`. Sdílené disky `S:` a `T:` bude ve výsledné FCI vlastnit vždy jen jeden aktivní uzel. Diskový witness zde nepoužívejte; pro dvouuzlový lab je připraven file share witness.
 
-> **Dulezite:** iSCSI target na domemovem radici je pouze zjednoduseni pro laborator. V produkci se DC, storage a cluster nepropojuji timto zpusobem.
+> **Důležité:** iSCSI target na doménovém řadiči je pouze zjednodušení pro lab. V produkci se DC, úložiště a cluster tímto způsobem nepropojují.
 
-## 🔐 1. Priprava Active Directory
+## 🔐 1. Příprava Active Directory
 
-Pracujte na `DATA` v zvysenem PowerShellu a upravte `GOPAS` na skutecnou domenu.
+Pracujte na serveru `DATA` v PowerShellu spuštěném jako správce a nahraďte `GOPAS` skutečnou doménou.
 
-1. Vytvorte globalni security group `SQLNodes` a pridejte oba uzly:
+1. Vytvořte globální bezpečnostní skupinu `SQLNodes` a přidejte oba uzly:
 ```powershell
 New-ADGroup -Name 'SQLNodes' -GroupCategory Security -GroupScope Global
 Add-ADGroupMember -Identity 'SQLNodes' -Members 'SQLFCI1$', 'SQLFCI2$'
 ```
 
-2. Vytvorte gMSA pro sluzbu SQL Serveru. Ucet `gMSASQL01$` muze ziskat oba cleny skupiny `SQLNodes`:
+2. Vytvořte gMSA pro službu SQL Serveru. Heslo účtu `gMSASQL01$` mohou získat oba uzly ve skupině `SQLNodes`:
 ```powershell
 New-ADServiceAccount `
     -Name 'gMSASQL01' `
@@ -49,15 +49,15 @@ New-ADServiceAccount `
     -PrincipalsAllowedToRetrieveManagedPassword 'SQLNodes'
 ```
 
-Pokud domena jeste nema KDS root key, vytvori ho spravce domenu podle pravidel sveho laboratoriho prostredi. Zmena se nemusi projevit okamzite. Ve zcela nove domene je treba pouzit dokumentovany postup a pockat na jeho replikaci; `-EffectiveImmediately` pouzivejte jen v izolovanem labu.
+Pokud doména ještě nemá kořenový klíč KDS, vytvoří ho správce domény podle pravidel prostředí labu. Změna se nemusí projevit okamžitě. Ve zcela nové doméně použijte dokumentovaný postup a počkejte na replikaci klíče; `-EffectiveImmediately` používejte jen v izolovaném labu.
 
-3. Prestazte computer object `WSFC-SQL-FCI` (disabled) a udelejte ucet instalatora `db-admin` jeho spravcem ve smyslu prav, ktera si vytvori CNO.
+3. Předem vytvořte zakázaný objekt počítače `WSFC-SQL-FCI` a nastavte účtu instalačního správce `db-admin` oprávnění k jeho správě.
 
-4. Prestazte computer object `SQLFCI` (disabled). Nastavte na nem ucet clusteru `WSFC-SQL-FCI$` s opravnenim spravovat SQL virtualni computer object.
+4. Předem vytvořte zakázaný objekt počítače `SQLFCI`. Účtu clusteru `WSFC-SQL-FCI$` udělte oprávnění ke správě tohoto virtuálního objektu počítače SQL.
 
-5. Osetrete DNS rezervace a zachovejte jedinecnost obou virtualnich IP adres. IP adresu CNO pouzije WSFC a IP adresu VCO ziska virtualni SQL cluster role.
+5. Zajistěte potřebné DNS záznamy a jedinečnost obou virtuálních IP adres. IP adresu CNO použije WSFC a IP adresu VCO získá virtuální clusterová role SQL.
 
-Overeni:
+Ověření:
 ```powershell
 Get-ADGroupMember -Identity 'SQLNodes'
 Get-ADServiceAccount -Identity 'gMSASQL01'
@@ -65,22 +65,22 @@ Get-ADComputer -Identity 'WSFC-SQL-FCI'
 Get-ADComputer -Identity 'SQLFCI'
 ```
 
-Postup a vysvetleni cluster objektu najdete v dokumentu [Prestage cluster Objects](https://learn.microsoft.com/en-us/windows-server/failover-clustering/prestage-cluster-adds). Ucty SQL Serveru popisuje [SQL Account Overview](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-windows-service-accounts-and-permissions?view=sql-server-ver16).
+Postup a vysvětlení clusterových objektů najdete v dokumentu [Prestage cluster Objects](https://learn.microsoft.com/en-us/windows-server/failover-clustering/prestage-cluster-adds). Účty SQL Serveru popisuje [SQL Account Overview](https://learn.microsoft.com/en-us/sql/database-engine/configure-windows/configure-windows-service-accounts-and-permissions?view=sql-server-ver16).
 
-## 💾 2. Priprava iSCSI SAN na DATA
+## 💾 2. Příprava iSCSI SAN na DATA
 
-### 2.1 Instalace iSCSI Target role
+### 2.1 Instalace role iSCSI Target
 
 ```powershell
 Install-WindowsFeature FS-iSCSITarget-Server -IncludeManagementTools
 ```
 
-Vytvorte samostatny adresar mimo systemove volume:
+Vytvořte samostatný adresář mimo systémový svazek:
 ```powershell
 New-Item -ItemType Directory -Path 'D:\iSCSIDisks'
 ```
 
-V **Server Manager -> File and Storage Services -> iSCSI** lze vytvorit virtualni disky pomoci **Tasks -> New iSCSI Virtual Disk**. V PowerShellu vytvorte dva disky a jeden target:
+V **Server Manager -> File and Storage Services -> iSCSI** lze vytvořit virtuální disky pomocí **Tasks -> New iSCSI Virtual Disk**. V PowerShellu vytvořte dva disky a jeden target:
 ```powershell
 New-IscsiVirtualDisk `
     -Path 'D:\iSCSIDisks\SQLFCI-Data.vhdx' `
@@ -107,9 +107,9 @@ Add-IscsiVirtualDiskTargetMapping `
     -Lun 1
 ```
 
-Pokud chcete omezit target pomoci IQN misto zdrojove IP, nejdriv spustte kroky pro iniciatory nize, zjistete jejich IQN prikazem `Get-InitiatorPort` a pridejte hodnoty `IQN:<iqn>` do targetu. Nepovolujte pristup `Any` iniciatorum.
+Pokud chcete omezit přístup k targetu pomocí IQN místo zdrojové IP adresy, nejdříve proveďte níže uvedené kroky pro iniciátory, zjistěte jejich IQN příkazem `Get-InitiatorPort` a přidejte hodnoty `IQN:<iqn>` do targetu. Nepovolujte přístup libovolným iniciátorům (`Any`).
 
-Overeni:
+Ověření:
 ```powershell
 Get-IscsiVirtualDisk
 Get-IscsiServerTarget -TargetName 'SQLFCI-Target' | Format-List *
@@ -117,11 +117,11 @@ Get-NetFirewallRule -DisplayGroup 'iSCSI*' |
     Select-Object DisplayName, Enabled, Direction, Action
 ```
 
-Soubory VHDX nesmite na `DATA` pripojit pomoci Disk Management nebo `Mount-VHD`; spravuje je vyhradne iSCSI Target Server. Porty 3260/TCP pro iSCSI a prislusne pravidla firewallu musi byt dostupne z obou uzlu.
+Soubory VHDX nesmíte na `DATA` připojit pomocí Disk Management nebo `Mount-VHD`; spravuje je výhradně iSCSI Target Server. Port 3260/TCP pro iSCSI musí být z obou uzlů dostupný a odpovídající pravidla firewallu musí připojení povolovat.
 
-## 🧩 3. Priprava obou uzlu
+## 🧩 3. Příprava obou uzlů
 
-Na serverech `SQLFCI1` i `SQLFCI2` spustte:
+Na serverech `SQLFCI1` i `SQLFCI2` spusťte:
 ```powershell
 Install-WindowsFeature `
     Failover-Clustering, `
@@ -135,16 +135,16 @@ Set-Service -Name 'MSiSCSI' -StartupType Automatic
 Start-Service -Name 'MSiSCSI'
 ```
 
-Restartujte oba uzly po instalaci roli, pak pred dalsimi kroky overte cas, DNS a vzajemnou komunikaci:
+Po instalaci rolí restartujte oba uzly a před dalšími kroky ověřte čas, DNS a vzájemnou komunikaci:
 ```powershell
 Get-Service -Name 'MSiSCSI'
 Resolve-DnsName 'DATA'
 Test-NetConnection -ComputerName 'DATA' -Port 3260
 ```
 
-### 3.1 Pripojeni iniciatoru k targetu
+### 3.1 Připojení iniciátorů k targetu
 
-Na kazdem uzlu vytvorte persistentni pripojeni. Pro jednu cestu k SAN:
+Na každém uzlu vytvořte trvalé připojení. Pro jednu cestu k SAN:
 ```powershell
 $portal = New-IscsiTargetPortal -TargetPortalAddress 'DATA'
 $target = Get-IscsiTarget |
@@ -156,9 +156,9 @@ Connect-IscsiTarget `
     -TargetPortalAddress 'DATA'
 ```
 
-Pri jednom fyzickem sitiovem propojeni nelze overovat MPIO redundanci. Pokud ma lab druhou nezavislou storage sit a druhy target portal, povolte v Server Manageru **MPIO -> Discover Multi-Paths -> Add support for iSCSI devices**, restartujte uzly a pri pripojeni pouzijte kazdou cestu s `-IsMultipathEnabled $true`. Pro kazdy LUN overte v `mpclaim -s -d` vice cest.
+Při jednom fyzickém síťovém propojení nelze ověřovat redundanci MPIO. Pokud má lab druhou nezávislou síť pro úložiště a druhý target portál, povolte v Server Manageru **MPIO -> Discover Multi-Paths -> Add support for iSCSI devices**, restartujte uzly a při připojení použijte pro každou cestu `-IsMultipathEnabled $true`. Příkazem `mpclaim -s -d` ověřte více cest pro každý LUN.
 
-Na obou uzlech musi byt viditelne stejne LUNy:
+Na obou uzlech musí být viditelné stejné LUNy:
 ```powershell
 Get-IscsiSession
 Get-InitiatorPort
@@ -167,13 +167,13 @@ Get-Disk | Where-Object BusType -eq 'iSCSI'
 
 ### 3.2 Inicializace disku
 
-Nize uvedene kroky provedte **jen na `SQLFCI1`**, pouze jednou. Zaznamenejte cisla disku z `Get-Disk` a prekontrolujte, ze nejde o lokalni systemovy disk.
+Níže uvedené kroky proveďte **jen na `SQLFCI1`**, pouze jednou. Zaznamenejte čísla disků z `Get-Disk` a překontrolujte, že nejde o lokální systémový disk.
 
 ```powershell
 Get-Disk | Sort-Object Number | Format-Table Number, FriendlyName, BusType, Size, PartitionStyle
 ```
 
-Pro kazdy z obou iSCSI disku:
+Pro každý z obou iSCSI disků:
 ```powershell
 Initialize-Disk -Number <DATA_DISK_NUMBER> -PartitionStyle GPT
 New-Partition -DiskNumber <DATA_DISK_NUMBER> `
@@ -194,20 +194,20 @@ New-Partition -DiskNumber <LOG_DISK_NUMBER> `
         -Confirm:$false
 ```
 
-Na `SQLFCI2` disk znovu neinicializujte ani neformatujte. Overte, ze se stejne LUNy zobrazuji, ale drive letters zde pristupte az po presunu cluster role, pokud si je Windows nepriradi automaticky. Drive letters `S:` a `T:` musi oznacit stejne fyzicke LUNy na obou uzlech.
+Na `SQLFCI2` disky znovu neinicializujte ani neformátujte. Ověřte, že se zobrazují stejné LUNy. K jednotkám přistupujte až po přesunu clusterové role, pokud jim Windows nepřiřadí písmena automaticky. Písmena jednotek `S:` a `T:` musí na obou uzlech označovat stejné fyzické LUNy.
 
-## ✅ 4. Validace a vytvoreni WSFC
+## ✅ 4. Validace a vytvoření WSFC
 
-Pred vytvorenim clusteru spustte z `SQLFCI1` validaci cele konfigurace. U sdileneho uloziste je test storage povinny:
+Před vytvořením clusteru spusťte z `SQLFCI1` validaci celé konfigurace. U sdíleného úložiště je test úložiště povinný:
 ```powershell
 New-Item -ItemType Directory -Path 'C:\ClusterReports' -Force
 Test-Cluster -Node 'SQLFCI1', 'SQLFCI2' `
     -ReportName 'C:\ClusterReports\FCI-before'
 ```
 
-Otevrete vytvoreny HTML report. Chyby odstrante; varovani rozumove vyhodnotte podle toho, jaka cast prostredi je laboratorni. Neuplne vynechani testu storage pri instalaci FCI neni vhodna alternativni cesta.
+Otevřete vytvořený report ve formátu HTML. Chyby odstraňte; varování vyhodnoťte s ohledem na to, že jde o prostředí labu. Vynechání testu úložiště při instalaci FCI není vhodnou alternativou.
 
-Vytvorte cluster bez automatickeho pridani disku:
+Vytvořte cluster bez automatického přidání disků:
 ```powershell
 New-Cluster `
     -Name 'WSFC-SQL-FCI' `
@@ -219,11 +219,11 @@ Get-ClusterAvailableDisk | Add-ClusterDisk
 Get-ClusterResource | Where-Object ResourceType -eq 'Physical Disk'
 ```
 
-Disky musi byt po tomto kroku v clusteru jako `Physical Disk`, nikoli jako Cluster Shared Volume (CSV). CSV se pro klasickou SQL Server FCI v tomto labu nepouziva.
+Disky musí být po tomto kroku v clusteru jako `Physical Disk`, nikoli jako Cluster Shared Volume (CSV). CSV se pro klasickou SQL Server FCI v tomto labu nepoužívá.
 
 ## ⚖️ 5. File share witness a quorum
 
-Pro dvouuzlovy cluster je treti hlas potreba, aby uzly po ztrate spojeni nemohly kazdy prevzit vlastnictvi. V tomto labu pouzijte SMB file share witness na serveru `DATA`.
+Pro dvouuzlový cluster je třetí hlas potřeba, aby uzly po ztrátě spojení nemohly každý převzít vlastnictví. V tomto labu použijte SMB file share witness na serveru `DATA`.
 
 Na `DATA`:
 ```powershell
@@ -234,7 +234,7 @@ New-SmbShare -Name 'WSFCWitness' -Path 'C:\WSFCWitness' `
 icacls 'C:\WSFCWitness' /grant 'GOPAS\WSFC-SQL-FCI$:(OI)(CI)F'
 ```
 
-Na aktivnim uzlu:
+Na aktivním uzlu:
 ```powershell
 Test-Path '\\DATA\WSFCWitness'
 Set-ClusterQuorum `
@@ -246,11 +246,11 @@ Get-ClusterNode -Cluster 'WSFC-SQL-FCI' |
     Select-Object Name, State, NodeWeight, DynamicWeight
 ```
 
-Ocekavany vysledek je `NodeAndFileShareMajority`. CNO musi mit pristup jak ke share, tak k NTFS pravum. Disk witness nepouzivejte soucasne s file share witness.
+Očekávaný výsledek je `NodeAndFileShareMajority`. CNO musí mít oprávnění jak ke sdílené složce, tak v systému NTFS. Disk witness nepoužívejte současně s file share witness.
 
 ## 🛠️ 6. Instalace SQL Server FCI
 
-### 6.1 Priprava gMSA na obou uzlech
+### 6.1 Příprava gMSA na obou uzlech
 
 Na `SQLFCI1` i `SQLFCI2`:
 ```powershell
@@ -258,28 +258,28 @@ Install-ADServiceAccount -Identity 'gMSASQL01'
 Test-ADServiceAccount -Identity 'gMSASQL01'
 ```
 
-Na kazdem uzlu vytvorte identickou lokalni cestu pro TempDB a opravneni pro `GOPAS\gMSASQL01$`:
+Na každém uzlu vytvořte stejnou lokální cestu pro TempDB a nastavte oprávnění pro `GOPAS\gMSASQL01$`:
 ```powershell
 New-Item -ItemType Directory -Path 'C:\SQLTemp' -Force
 icacls 'C:\SQLTemp' /grant 'GOPAS\gMSASQL01$:(OI)(CI)F'
 ```
 
-Instalacni medium a aktualizace zkopirujte na oba uzly nebo je zajistete ze stejneho cileneho zdroje. Uvolnete volnou IP adresu a DNS jmeno pro VCO `SQLFCI`.
+Instalační médium a aktualizace zkopírujte na oba uzly nebo je zajistěte ze stejného určeného zdroje. Vyhraďte volnou IP adresu a DNS jméno pro VCO `SQLFCI`.
 
-### 6.2 Prvni uzel
+### 6.2 První uzel
 
-Na `SQLFCI1` spustte SQL Server Setup jako administrator a zvolte **New SQL Server failover cluster installation**. Nastavte:
+Na `SQLFCI1` spusťte SQL Server Setup jako správce a zvolte **New SQL Server failover cluster installation**. Nastavte:
 
 - `gMSASQL01$` pro Database Engine,
-- jeden vybrany cluster network name a rezervovanou VCO IP,
-- `S:\Data` pro uzivatelske databaze,
+- vybrané síťové jméno clusteru a vyhrazenou IP adresu VCO,
+- `S:\Data` pro uživatelské databáze,
 - `T:\Log` pro logy,
-- lokalni `C:\SQLTemp` pro data i log TempDB,
-- shodne pismeno a lokalni cestu na vsech budoucich uzlech,
-- oba sdilene `Physical Disk` prostredky v roli SQL Serveru,
-- mixed mode pouze pokud jej lab vyzaduje; jinak preferujte Windows authentication.
+- lokální `C:\SQLTemp` pro data i log TempDB,
+- stejné písmeno jednotky a lokální cestu na všech budoucích uzlech,
+- oba sdílené prostředky `Physical Disk` v roli SQL Serveru,
+- smíšený režim ověřování pouze tehdy, pokud jej lab vyžaduje; jinak preferujte ověřování Windows.
 
-Priklad prikazove radky vyzaduje doplneni parametru odpovidajicich verzi instalatoru a skutecne IP adrese:
+Příklad příkazového řádku vyžaduje doplnění parametrů odpovídajících verzi instalátoru a skutečné IP adrese:
 ```powershell
 .\setup.exe /Action=InstallFailoverCluster `
     /IAcceptSQLServerLicenseTerms `
@@ -299,11 +299,11 @@ Priklad prikazove radky vyzaduje doplneni parametru odpovidajicich verzi instala
     /SQLTEMPDBLOGDIR='C:\SQLTemp'
 ```
 
-Pred spustenim nahradte nazvy cluster disku skutecnymi hodnotami. Prikazovy radek nejde bez upravy pouzit v jinem prostredi; parametry pro SQL Server Agent a verzi instalatoru overte prave pro pouzity medii build.
+Před spuštěním nahraďte názvy clusterových disků skutečnými hodnotami. Příkazový řádek nelze bez úprav použít v jiném prostředí; parametry pro SQL Server Agent a verzi instalátoru ověřte pro použitý build instalačního média.
 
-### 6.3 Pridani druheho uzlu
+### 6.3 Přidání druhého uzlu
 
-Na `SQLFCI2` spustte **Add node to a SQL Server failover cluster** a vyberte existujici instanci z `SQLFCI1`. Je-li prikazova radka pozadovana, prilozte instalacnimu buildu odpovidajici parametry:
+Na `SQLFCI2` spusťte **Add node to a SQL Server failover cluster** a vyberte existující instanci z `SQLFCI1`. Pokud používáte příkazový řádek, doplňte parametry odpovídající použitému buildu instalátoru:
 ```powershell
 .\setup.exe /Action=AddNode `
     /IAcceptSQLServerLicenseTerms `
@@ -314,9 +314,9 @@ Na `SQLFCI2` spustte **Add node to a SQL Server failover cluster** a vyberte exi
     /AGTSVCACCOUNT='GOPAS\gMSASQL01$'
 ```
 
-### 6.4 Pouziti lokalni TempDB
+### 6.4 Použití lokální TempDB
 
-Pokud instalace zvolila jinou cestu TempDB, sjednotte ji na `C:\SQLTemp` pomoci system catalogu. TSQL meni metadata; soubory se po restartu SQL Serveru vytvori v novem umisteni:
+Pokud instalace zvolila jinou cestu TempDB, sjednoťte ji na `C:\SQLTemp` pomocí systémového katalogu. T-SQL mění metadata; soubory se po restartu SQL Serveru vytvoří v novém umístění:
 ```sql
 SELECT name, physical_name
 FROM sys.master_files
@@ -329,13 +329,13 @@ ALTER DATABASE tempdb
     MODIFY FILE (NAME = templog, FILENAME = 'C:\SQLTemp\templog.ldf');
 ```
 
-Adresar `C:\SQLTemp` musi mit stejnou cestu a opravneni na obou uzlech. Neumistujte TempDB na sdileny disk FCI.
+Adresář `C:\SQLTemp` musí mít stejnou cestu a oprávnění na obou uzlech. Neumisťujte TempDB na sdílený disk FCI.
 
-[Presun systemovych databazi](https://learn.microsoft.com/en-us/sql/relational-databases/databases/move-system-databases?view=sql-server-ver16)
+[Přesun systémových databází](https://learn.microsoft.com/en-us/sql/relational-databases/databases/move-system-databases?view=sql-server-ver16)
 
-## 🔎 7. Overeni po instalaci
+## 🔎 7. Ověření po instalaci
 
-### 7.1 WSFC a SQL resource
+### 7.1 WSFC a prostředky SQL
 
 ```powershell
 Get-Cluster -Name 'WSFC-SQL-FCI'
@@ -348,24 +348,24 @@ Get-ClusterQuorum -Cluster 'WSFC-SQL-FCI'
 Get-IscsiSession
 ```
 
-Ocekavany stav:
+Očekávaný stav:
 
-- oba uzly jsou `Up`,
-- vsechny SQL Server a Physical Disk resources jsou `Online`,
-- SQL network name a SQL IP resource patri stejne roli jako SQL Server,
-- sdilene diskove resources jsou zavislosti databazoveho stroje tam, kde je SQL pozaduje,
-- `SQLFCI` se resolvuje na SQL FCI IP a pripojeni smeruje k aktivnimu uzlu.
+- oba uzly jsou ve stavu `Up`,
+- všechny prostředky SQL Server a Physical Disk jsou ve stavu `Online`,
+- prostředky síťového jména a IP adresy SQL patří ke stejné roli jako SQL Server,
+- sdílené diskové prostředky jsou závislostmi databázového stroje tam, kde je SQL požaduje,
+- `SQLFCI` se překládá na IP adresu SQL FCI a připojení směřuje k aktivnímu uzlu.
 
-### 7.2 Pripojeni a vlastnosti databaze
+### 7.2 Připojení a vlastnosti databáze
 
-Z klienta pripojte vsechno zarizeni pres `SQLFCI`, nikoli pres `SQLFCI1` nebo `SQLFCI2`:
+Z klienta se připojujte přes `SQLFCI`, nikoli přes `SQLFCI1` nebo `SQLFCI2`:
 ```powershell
 Resolve-DnsName 'SQLFCI'
 Test-NetConnection -ComputerName 'SQLFCI' -Port 1433
 sqlcmd -S 'SQLFCI' -E -Q 'SELECT @@SERVERNAME, SERVERPROPERTY(''ComputerNamePhysicalNetBIOS'');'
 ```
 
-Vytvorte databazi na sdilenem disku a overte umisteni:
+Vytvořte databázi na sdíleném disku a ověřte její umístění:
 ```sql
 CREATE DATABASE FciHealthCheck;
 GO
@@ -374,38 +374,38 @@ FROM FciHealthCheck.sys.database_files;
 GO
 ```
 
-### 7.3 Kerberos a restart testu
+### 7.3 Kerberos
 
-Overte SPN gMSA i skutecne pripojeni:
+Ověřte SPN účtu gMSA i skutečné připojení:
 ```powershell
 setspn -L 'gMSASQL01'
 ```
 
-Na session pripojenem pres `SQLFCI`:
+V relaci připojené přes `SQLFCI`:
 ```sql
 SELECT auth_scheme
 FROM sys.dm_exec_connections
 WHERE session_id = @@SPID;
 ```
 
-Overte, ze SQL Server Setup nebo Kerberos Configuration Manager vytvoril SPN pro DNS jmeno i FQDN VCO. Pro automatickou registraci SPN muze gMSA potrebovat opravneni `Validated write to service principal name` na svem vlastnim computer/service account objektu; konkretni delegaci nastavte podle pravidel domeny.
+Ověřte, že SQL Server Setup nebo Kerberos Configuration Manager vytvořil SPN pro DNS jméno i FQDN objektu VCO. Pro automatickou registraci SPN může gMSA potřebovat oprávnění `Validated write to service principal name` na vlastním objektu účtu počítače nebo služby; konkrétní delegaci nastavte podle pravidel domény.
 
-## 🔁 8. Planovany failover
+## 🔁 8. Plánovaný failover
 
-Planovany failover je nutny soucasti zakladniho overeni instalace.
+Plánovaný failover je nutnou součástí základního ověření instalace.
 
-1. Zaznamenejte aktivni uzel:
+1. Zaznamenejte aktivní uzel:
 ```powershell
 Get-ClusterGroup -Name 'SQL Server (MSSQLSERVER)' |
     Select-Object Name, OwnerNode, State
 ```
 
-2. Presunte SQL roli na druhy uzel z administracni session:
+2. Přesuňte roli SQL na druhý uzel z administrátorské relace:
 ```powershell
 Move-ClusterGroup -Name 'SQL Server (MSSQLSERVER)' -Node 'SQLFCI2'
 ```
 
-3. Pockejte na stav `Online`, pote z klienta znovu pripojte `SQLFCI` a zkontrolujte:
+3. Počkejte na stav `Online`, poté se z klienta znovu připojte k `SQLFCI` a zkontrolujte:
 ```sql
 SELECT SERVERPROPERTY('ComputerNamePhysicalNetBIOS') AS ActiveNode;
 SELECT name, state_desc
@@ -413,65 +413,65 @@ FROM sys.databases
 WHERE name = 'FciHealthCheck';
 ```
 
-4. Zkuste zapis a cteni testovaci tabulky. Overte, ze `@@SERVERNAME` zustava virtualni jmeno instance, zatimco fyzicky uzel se zmeni na `SQLFCI2`.
+4. Zkuste zápis do testovací tabulky a její čtení. Ověřte, že `@@SERVERNAME` zůstává virtuálním jménem instance, zatímco fyzický uzel se změní na `SQLFCI2`.
 
-5. Presunte roli zpet a znovu zopakujte kontrolu:
+5. Přesuňte roli zpět a zopakujte kontrolu:
 ```powershell
 Move-ClusterGroup -Name 'SQL Server (MSSQLSERVER)' -Node 'SQLFCI1'
 Get-ClusterGroup -Name 'SQL Server (MSSQLSERVER)'
 ```
 
-6. Zaznamenejte dobu preruseni a udalosti z Windows Cluster, System a SQL Server error logu. Povolene chvili preruseni je pri FCI normalni; klient musi znovu otevrit spojeni a nesmi byt natrvalo napojen na fyzicky node.
+6. Zaznamenejte dobu přerušení a události z protokolů Windows Cluster, System a SQL Server error log. Krátké přerušení je při failoveru FCI běžné; klient musí znovu otevřít spojení a nesmí být trvale připojen k fyzickému uzlu.
 
 ## 🩺 9. Rolling update
 
-- Patchujte vzdy pasivni uzel a az po restartu aktivni uzel.
-- Pred presunem zkontrolujte `Get-ClusterGroup` a `Get-ClusterResource`.
-- Presunte roli na aktualizovany uzel a zopakujte kontrolu pripojeni.
-- Patchujte druhy uzel az po overeni dostupnosti SQL FCI.
-- Po instalaci CU overte `SERVERPROPERTY('ProductVersion')` na aktivni instanci i stav obou cluster nodu.
+- Aktualizujte vždy pasivní uzel a aktivní uzel až po restartu pasivního uzlu.
+- Před přesunem zkontrolujte `Get-ClusterGroup` a `Get-ClusterResource`.
+- Přesuňte roli na aktualizovaný uzel a zopakujte kontrolu připojení.
+- Druhý uzel aktualizujte až po ověření dostupnosti SQL FCI.
+- Po instalaci CU ověřte `SERVERPROPERTY('ProductVersion')` na aktivní instanci i stav obou uzlů clusteru.
 
-Prakticka posloupnost je tedy: **patch pasivni -> restart pasivni -> otestovat uzel -> failover -> patch byvaly aktivni -> test -> pripadny failback**.
+Praktická posloupnost je tedy: **aktualizace pasivního uzlu -> restart pasivního uzlu -> test uzlu -> failover -> aktualizace původně aktivního uzlu -> test -> případný failback**.
 
 # LAB - Always On Availability Groups
 
 **Heslo**: Pa$$w0rd
 
 ## DC
-- skupina Global/Security pro SQL Servery SQLAGNodes, cleny jsou SQLAG1 a SQLAG2
+- globální bezpečnostní skupina `SQLAGNodes` pro servery SQL; členy jsou `SQLAG1` a `SQLAG2`
 ```
 new-adgroup -groupcategory security -groupscope global -name SQLAGNodes
 ```
-- ucet pro beh SQL Serveru gMSA
+- účet gMSA pro běh SQL Serveru
 ```
 new-adserviceaccount -name gMSASQL02 -samaccountname gMSASQL02 -dnshostname gMSASQL02.gopas.virtual -managedpasswordintervalindays 30 -PrincipalsAllowedToRetrieveManagedPassword SQLAGNodes
 ```
-- computer account pro WSFC cluster **WSFC-SQL-AG-01**, opravneni pro **db-admin** nastavit na **full control**, disabled
-- computer account pro AG listener **SQLAG-LIS-01**, opravneni pro vyse vytvoreny ucet WSFC, disabled
+- účet počítače pro cluster WSFC **WSFC-SQL-AG-01**: zakázat a pro **db-admin** nastavit oprávnění **Full Control**
+- účet počítače pro AG listener **SQLAG-LIS-01**: zakázat a nastavit oprávnění pro výše vytvořený účet WSFC
 
 [Prestage cluster Objects](https://learn.microsoft.com/en-us/windows-server/failover-clustering/prestage-cluster-adds)
 
 ## SQLAG1
-- install WSFC a RSAT
+- nainstalovat WSFC a RSAT
 ```
 $servers = ('SQLAG1','SQLAG2')
 foreach ($server in $servers) {install-windowsFeature -name RSAT-AD-PowerShell, Failover-Clustering, RSAT-Clustering -computername $server}
 ```
-- vytvorit cluster pomoci cluster konzole (bez sdileneho uloziste, pouze quorum disk nebo file share witness)
-- install gMSA
+- vytvořit cluster pomocí clusterové konzole (bez sdíleného úložiště, pouze diskový witness pro quorum nebo file share witness)
+- nainstalovat gMSA
 ```
 Install-AdServiceAccount -identity gMSASQL02
 Test-AdServiceAccount -identity gMSASQL02
 ```
-- instalace SQL Serveru jako standalone instance (zadna sdilena storage)
+- nainstalovat SQL Server jako samostatnou instanci (bez sdíleného úložiště)
 ```
 setup.exe /action=Install /updateenabled=true /updatesource="[path]"
 ```
-- povolit funkci Always On Availability Groups v SQL Server Configuration Manager nebo PowerShell
+- povolit funkci Always On Availability Groups v SQL Server Configuration Manageru nebo PowerShellu
 ```
 Enable-SqlAlwaysOn -ServerInstance SQLAG1 -Force
 ```
-- vytvorit endpoint pro Database Mirroring
+- vytvořit endpoint pro Database Mirroring
 ```sql
 CREATE ENDPOINT [Hadr_endpoint]
     AS TCP (LISTENER_PORT = 5022)
@@ -479,7 +479,7 @@ CREATE ENDPOINT [Hadr_endpoint]
 
 ALTER ENDPOINT [Hadr_endpoint] STATE = STARTED;
 ```
-- vytvorit testovaci databazi a zazalohovat ji (plny backup + log backup)
+- vytvořit testovací databázi a zazálohovat ji (úplná záloha a záloha logu)
 ```sql
 CREATE DATABASE AGTestDB;
 ALTER DATABASE AGTestDB SET RECOVERY FULL;
@@ -488,14 +488,14 @@ BACKUP LOG AGTestDB TO DISK = 'C:\Backup\AGTestDB_log.bak';
 ```
 
 ## SQLAG2
-- install WSFC a RSAT (viz SQLAG1)
-- pripojit node do existujiciho clusteru
-- install gMSA
+- nainstalovat WSFC a RSAT (viz SQLAG1)
+- připojit uzel do existujícího clusteru
+- nainstalovat gMSA
 ```
 Install-AdServiceAccount -identity gMSASQL02
 Test-AdServiceAccount -identity gMSASQL02
 ```
-- instalace SQL Serveru jako standalone instance
+- nainstalovat SQL Server jako samostatnou instanci
 ```
 setup.exe /action=Install /updateenabled=true /updatesource="[path]"
 ```
@@ -503,7 +503,7 @@ setup.exe /action=Install /updateenabled=true /updatesource="[path]"
 ```
 Enable-SqlAlwaysOn -ServerInstance SQLAG2 -Force
 ```
-- vytvorit endpoint pro Database Mirroring
+- vytvořit endpoint pro Database Mirroring
 ```sql
 CREATE ENDPOINT [Hadr_endpoint]
     AS TCP (LISTENER_PORT = 5022)
@@ -511,14 +511,14 @@ CREATE ENDPOINT [Hadr_endpoint]
 
 ALTER ENDPOINT [Hadr_endpoint] STATE = STARTED;
 ```
-- obnovit databazi ze zalohy (NORECOVERY)
+- obnovit databázi ze zálohy (NORECOVERY)
 ```sql
 RESTORE DATABASE AGTestDB FROM DISK = 'C:\Backup\AGTestDB.bak' WITH NORECOVERY;
 RESTORE LOG AGTestDB FROM DISK = 'C:\Backup\AGTestDB_log.bak' WITH NORECOVERY;
 ```
 
 ## SQL AG konfigurace (na SQLAG1)
-- vytvorit Availability Group
+- vytvořit Availability Group
 ```sql
 CREATE AVAILABILITY GROUP [AG01]
     WITH (AUTOMATED_BACKUP_PREFERENCE = SECONDARY)
@@ -537,12 +537,12 @@ CREATE AVAILABILITY GROUP [AG01]
             BACKUP_PRIORITY = 50,
             SECONDARY_ROLE (ALLOW_CONNECTIONS = NO));
 ```
-- pripojit sekundarni repliku na SQLAG2
+- připojit sekundární repliku na SQLAG2
 ```sql
 ALTER AVAILABILITY GROUP [AG01] JOIN;
 ALTER DATABASE [AGTestDB] SET HADR AVAILABILITY GROUP = [AG01];
 ```
-- pridat listener
+- přidat listener
 ```sql
 ALTER AVAILABILITY GROUP [AG01]
     ADD LISTENER N'SQLAG-LIS-01' (
@@ -551,7 +551,7 @@ ALTER AVAILABILITY GROUP [AG01]
 ```
 - otestovat failover
 ```sql
--- na primarni replike
+-- na primární replice
 ALTER AVAILABILITY GROUP [AG01] FAILOVER;
 ```
 

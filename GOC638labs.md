@@ -20,7 +20,34 @@ new-adserviceaccount -name gMSASQL01 -samaccountname gMSASQL01 -dnshostname gMSA
 
 
 ## DC (emulace SAN / SDS)
-- server manager - iSCSI, new virtual disk, nastavit kdo se muze pripojit (fci1 a fci2)
+- na doménovém radici **DATA** nainstalovat roli pro iSCSI Target:
+```
+Install-WindowsFeature FS-iSCSITarget-Server -IncludeManagementTools
+```
+- pro virtualni disky vytvorit na disku mimo systemove volume samostatnou slozku, napr. `D:\iSCSIDisks`
+```
+New-Item -ItemType Directory -Path 'D:\iSCSIDisks'
+```
+- v **Server Manager** otevrit **File and Storage Services -> iSCSI**, zvolit **Tasks -> New iSCSI Virtual Disk** a vybrat:
+  - umisteni `D:\iSCSIDisks\SQLFCI.vhdx`
+  - velikost podle potreby laboratore a typ **Fixed size**, aby byl disk pripraveny a jeho vykon se nemenil podle zaplneni
+  - novy iSCSI target, napr. `SQLFCI-Target`
+  - povolene initiatory pouze pro **SQLFCI1** a **SQLFCI2** (podle jejich IQN nebo IP adres)
+- soubor VHDX na serveru **DATA** nepripojovat do localniho systemu; spravovat ho ma iSCSI Target Server. Stejny vysledek lze vytvorit z PowerShellu (velikost a IP adresy upravit podle laboratore):
+```
+New-IscsiVirtualDisk -Path 'D:\iSCSIDisks\SQLFCI.vhdx' -SizeBytes 100GB -UseFixed
+New-IscsiServerTarget -TargetName 'SQLFCI-Target' `
+    -InitiatorIds @('IPAddress:<IP_SQLFCI1>', 'IPAddress:<IP_SQLFCI2>')
+Add-IscsiVirtualDiskTargetMapping -TargetName 'SQLFCI-Target' `
+    -Path 'D:\iSCSIDisks\SQLFCI.vhdx'
+```
+- kontrola konfigurace na serveru **DATA**:
+```
+Get-IscsiVirtualDisk -Path 'D:\iSCSIDisks\SQLFCI.vhdx'
+Get-IscsiServerTarget -TargetName 'SQLFCI-Target' | Format-List *
+```
+- firewall musi na serveru **DATA** povolit iSCSI Target prisstup; oba SQL uzly se budou pripojovat na portal **DATA** a objevi target `SQLFCI-Target`
+- pri pouziti vice samostatnych disku (napr. data a logy SQL) opakovat vytvoreni VHDX a kazdy VHDX pridat do stejneho iSCSI targetu
 
 ## SQLFCI1
 - install WSFC

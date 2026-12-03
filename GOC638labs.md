@@ -8,7 +8,8 @@
 
 | Název | Účel | Ukázková hodnota |
 |---|---|---|
-| `DATA` | DC, DNS, emulace iSCSI SAN a file share witness | doplní instruktor |
+| `DC` | DC, DNS, emulace iSCSI SAN a file share witness | doplní instruktor |
+| `DATA` | emulace iSCSI SAN a file share witness | doplní instruktor |
 | `SQLFCI1` | první uzel WSFC a SQL FCI | doplní instruktor |
 | `SQLFCI2` | druhý uzel WSFC a SQL FCI | doplní instruktor |
 | `WSFC-SQL-FCI` | cluster name object (CNO) | `10.0.0.40` |
@@ -31,7 +32,7 @@ TempDB uložte lokálně na oba uzly do stejného adresáře, např. `C:\SQLTemp
 
 ## 🔐 1. Příprava Active Directory
 
-Pracujte na serveru `DATA` v PowerShellu spuštěném jako správce a nahraďte `GOPAS` skutečnou doménou.
+Pracujte na serveru `DC` v PowerShellu spuštěném jako správce a nahraďte `GOPAS` skutečnou doménou.
 
 1. Vytvořte globální bezpečnostní skupinu `SQLNodes` a přidejte oba uzly:
 ```powershell

@@ -1,4 +1,4 @@
-# 🧱 LAB - Always On Failover Cluster Instance
+# 🧱 LAB 01 - Always On Failover Cluster Instance
 
 > **Cíl:** sestavit dvouuzlovou SQL Server Failover Cluster Instance (FCI), ověřit WSFC, sdílené úložiště, quorum, připojení klienta a plánovaný failover.
 
@@ -23,10 +23,10 @@ Před zahájením labu zkontrolujte a zapište všechny skutečné adresy, DNS p
 
 | Disk | Velikost | Písmeno | Formát | Použití |
 |---|---:|---:|---|---|
-| `SQLFCI-Data.vhdx` | 100 GB | `S:` | NTFS, alokační jednotka 64 KB | databázové soubory |
+| `SQLFCI-Data.vhdx` | 100 GB | `S:` | NTFS, alokační jednotka 64 KB | databázové soubory a počáteční umístění TempDB |
 | `SQLFCI-Log.vhdx` | 40 GB | `T:` | NTFS, alokační jednotka 64 KB | transakční logy |
 
-TempDB uložte lokálně na oba uzly do stejného adresáře, např. `C:\SQLTemp`. Sdílené disky `S:` a `T:` bude ve výsledné FCI vlastnit vždy jen jeden aktivní uzel. Diskový witness zde nepoužívejte; pro dvouuzlový lab je připraven file share witness.
+Při instalaci umístěte data i log TempDB do adresáře `S:\TempDB` na sdíleném datovém disku. Po sestavení FCI TempDB ručně přesuňte do stejného lokálního adresáře `C:\SQLTemp` na obou uzlech podle části 6.4. Sdílené disky `S:` a `T:` bude ve výsledné FCI vlastnit vždy jen jeden aktivní uzel. Diskový witness zde nepoužívejte; pro dvouuzlový lab je připraven file share witness.
 
 > **Důležité:** iSCSI target na doménovém řadiči je pouze zjednodušení pro lab. V produkci se DC, úložiště a cluster tímto způsobem nepropojují.
 
@@ -119,6 +119,20 @@ Get-NetFirewallRule -DisplayGroup 'iSCSI*' |
 ```
 
 Soubory VHDX nesmíte na `DATA` připojit pomocí Disk Management nebo `Mount-VHD`; spravuje je výhradně iSCSI Target Server. Port 3260/TCP pro iSCSI musí být z obou uzlů dostupný a odpovídající pravidla firewallu musí připojení povolovat.
+
+Na serveru `DATA` spusťte PowerShell jako správce a nahraďte zástupné hodnoty zdrojovými IP adresami uzlů `SQLFCI1` a `SQLFCI2`. Příkaz přidá příchozí pravidlo pro doménový profil:
+```powershell
+New-NetFirewallRule `
+    -DisplayName 'Lab - iSCSI Target TCP 3260' `
+    -Direction Inbound `
+    -Action Allow `
+    -Protocol TCP `
+    -LocalPort 3260 `
+    -RemoteAddress '<IP_SQLFCI1>', '<IP_SQLFCI2>' `
+    -Profile Domain
+```
+
+Ověřte, že je na serveru `DATA` aktivní doménový profil a že pravidlo není blokováno zásadami organizace. Připojení z obou uzlů ověřte příkazem `Test-NetConnection` v následující části.
 
 ## 🧩 3. Příprava obou uzlů
 
@@ -259,15 +273,14 @@ Install-ADServiceAccount -Identity 'gMSASQL01'
 Test-ADServiceAccount -Identity 'gMSASQL01'
 ```
 
-Na každém uzlu vytvořte stejnou lokální cestu pro TempDB a nastavte oprávnění pro `GOPAS\gMSASQL01$`:
-```powershell
-New-Item -ItemType Directory -Path 'C:\SQLTemp' -Force
-icacls 'C:\SQLTemp' /grant 'GOPAS\gMSASQL01$:(OI)(CI)F'
-```
-
 Instalační médium a aktualizace zkopírujte na oba uzly nebo je zajistěte ze stejného určeného zdroje. Vyhraďte volnou IP adresu a DNS jméno pro VCO `SQLFCI`.
 
 ### 6.2 První uzel
+
+Ověřte, že sdílený datový disk `S:` je online a vlastní jej `SQLFCI1`. Na tomto uzlu vytvořte adresář pro počáteční umístění TempDB:
+```powershell
+New-Item -ItemType Directory -Path 'S:\TempDB' -Force
+```
 
 Na `SQLFCI1` spusťte SQL Server Setup jako správce a zvolte **New SQL Server failover cluster installation**. Nastavte:
 
@@ -275,8 +288,8 @@ Na `SQLFCI1` spusťte SQL Server Setup jako správce a zvolte **New SQL Server f
 - vybrané síťové jméno clusteru a vyhrazenou IP adresu VCO,
 - `S:\Data` pro uživatelské databáze,
 - `T:\Log` pro logy,
-- lokální `C:\SQLTemp` pro data i log TempDB,
-- stejné písmeno jednotky a lokální cestu na všech budoucích uzlech,
+- `S:\TempDB` na sdíleném datovém disku pro data i log TempDB; po instalaci je přesunete podle části 6.4,
+- stejná písmena sdílených jednotek na všech uzlech,
 - oba sdílené prostředky `Physical Disk` v roli SQL Serveru,
 - smíšený režim ověřování pouze tehdy, pokud jej lab vyžaduje; jinak preferujte ověřování Windows.
 
@@ -296,8 +309,8 @@ Příklad příkazového řádku vyžaduje doplnění parametrů odpovídající
     /FAILOVERCLUSTERDISKS='Cluster Disk 1;Cluster Disk 2' `
     /SQLUSERDBDIR='S:\Data' `
     /SQLUSERDBLOGDIR='T:\Log' `
-    /SQLTEMPDBDIR='C:\SQLTemp' `
-    /SQLTEMPDBLOGDIR='C:\SQLTemp'
+    /SQLTEMPDBDIR='S:\TempDB' `
+    /SQLTEMPDBLOGDIR='S:\TempDB'
 ```
 
 Před spuštěním nahraďte názvy clusterových disků skutečnými hodnotami. Příkazový řádek nelze bez úprav použít v jiném prostředí; parametry pro SQL Server Agent a verzi instalátoru ověřte pro použitý build instalačního média.
@@ -315,14 +328,23 @@ Na `SQLFCI2` spusťte **Add node to a SQL Server failover cluster** a vyberte ex
     /AGTSVCACCOUNT='GOPAS\gMSASQL01$'
 ```
 
-### 6.4 Použití lokální TempDB
+### 6.4 Přesun TempDB na lokální disk
 
-Pokud instalace zvolila jinou cestu TempDB, sjednoťte ji na `C:\SQLTemp` pomocí systémového katalogu. T-SQL mění metadata; soubory se po restartu SQL Serveru vytvoří v novém umístění:
+Po dokončení instalace a přidání obou uzlů zajistěte na každém uzlu dostatek volného místa, vytvořte stejný lokální adresář a nastavte oprávnění pro službu SQL Serveru:
+```powershell
+New-Item -ItemType Directory -Path 'C:\SQLTemp' -Force
+icacls 'C:\SQLTemp' /grant 'GOPAS\gMSASQL01$:(OI)(CI)F'
+```
+
+Připojte se k instanci přes `SQLFCI` a zjistěte logické názvy všech souborů TempDB:
 ```sql
 SELECT name, physical_name
 FROM sys.master_files
 WHERE database_id = DB_ID('tempdb');
+```
 
+Změňte cílovou cestu pro **každý** datový soubor i log. Následující příkazy jsou příkladem pro výchozí logické názvy; pro další datové soubory přidejte příkaz `MODIFY FILE` s jejich skutečným logickým názvem a jedinečným názvem souboru v `C:\SQLTemp`:
+```sql
 ALTER DATABASE tempdb
     MODIFY FILE (NAME = tempdev, FILENAME = 'C:\SQLTemp\tempdb.mdf');
 
@@ -330,7 +352,13 @@ ALTER DATABASE tempdb
     MODIFY FILE (NAME = templog, FILENAME = 'C:\SQLTemp\templog.ldf');
 ```
 
-Adresář `C:\SQLTemp` musí mít stejnou cestu a oprávnění na obou uzlech. Neumisťujte TempDB na sdílený disk FCI.
+Příkazy mění metadata, nikoli existující soubory. Po úpravě všech cest restartujte roli SQL Serveru ve Failover Cluster Manageru (v plánovaném okně; připojení klientů se přeruší). SQL Server vytvoří TempDB v novém umístění. Ověřte skutečné cesty a proveďte plánovaný failover podle části 8; po připojení na druhém uzlu ověření zopakujte:
+```sql
+USE tempdb;
+SELECT name, physical_name FROM sys.database_files;
+```
+
+Všechny cesty musí ukazovat do `C:\SQLTemp`. Původní soubory na `S:\TempDB` nemažte, dokud neověříte přesun a fungování na obou uzlech.
 
 [Přesun systémových databází](https://learn.microsoft.com/en-us/sql/relational-databases/databases/move-system-databases?view=sql-server-ver16)
 
